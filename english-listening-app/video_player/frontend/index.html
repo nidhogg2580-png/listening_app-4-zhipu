@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Video Player</title>
+  <script src="https://cdn.jsdelivr.net/npm/streamlit-component-lib@1.4.0/development/index.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+                   'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei',
+                   sans-serif;
+      background: transparent;
+    }
+
+    #root {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .video-wrapper {
+      width: 100%;
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #000;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+
+    video {
+      width: 100%;
+      display: block;
+      max-height: 60vh;
+      object-fit: contain;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 4px 0;
+    }
+
+    .cut-btn {
+      padding: 8px 18px;
+      border: none;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #4a90d9 0%, #357abd 100%);
+      color: white;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      transition: all 0.2s ease;
+      box-shadow: 0 2px 4px rgba(74, 144, 217, 0.3);
+      white-space: nowrap;
+    }
+
+    .cut-btn:hover {
+      background: linear-gradient(135deg, #357abd 0%, #2a6aad 100%);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 8px rgba(74, 144, 217, 0.4);
+    }
+
+    .cut-btn:active {
+      transform: translateY(0);
+    }
+
+    .time-display {
+      font-size: 14px;
+      color: #555;
+      font-variant-numeric: tabular-nums;
+      font-weight: 500;
+      padding: 4px 10px;
+      background: #f0f2f6;
+      border-radius: 6px;
+    }
+
+    .loop-indicator {
+      padding: 5px 12px;
+      background: linear-gradient(135deg, #ff9800 0%, #f57c00 100%);
+      color: white;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      animation: pulse 1.5s ease-in-out infinite;
+      box-shadow: 0 2px 4px rgba(255, 152, 0, 0.3);
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.7; }
+    }
+
+    .loop-range {
+      font-size: 13px;
+      color: #666;
+      font-variant-numeric: tabular-nums;
+    }
+
+    @media (max-width: 600px) {
+      .controls {
+        gap: 6px;
+      }
+      .cut-btn {
+        padding: 7px 14px;
+        font-size: 13px;
+      }
+      .time-display {
+        font-size: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div class="video-wrapper">
+      <video id="video" controls playsinline preload="metadata"></video>
+    </div>
+    <div class="controls">
+      <button class="cut-btn" id="cutBtn">✂ 剪切</button>
+      <span class="time-display" id="timeDisplay">00:00 / 00:00</span>
+      <span class="loop-indicator" id="loopIndicator" style="display:none;">🔁 循环播放中</span>
+      <span class="loop-range" id="loopRange"></span>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      const video = document.getElementById('video');
+      const cutBtn = document.getElementById('cutBtn');
+      const timeDisplay = document.getElementById('timeDisplay');
+      const loopIndicator = document.getElementById('loopIndicator');
+      const loopRange = document.getElementById('loopRange');
+
+      // State variables
+      let loopStart = 0;
+      let loopEnd = 999999;
+      let loopEnabled = false;
+      let lastSeekNonce = null;
+      let currentVideoUrl = null;
+      let showCutButton = true;
+
+      /**
+       * Format seconds as MM:SS or H:MM:SS
+       */
+      function formatTime(seconds) {
+        if (isNaN(seconds) || seconds < 0 || !isFinite(seconds)) {
+          return '00:00';
+        }
+        const totalSeconds = Math.floor(seconds);
+        const h = Math.floor(totalSeconds / 3600);
+        const m = Math.floor((totalSeconds % 3600) / 60);
+        const s = totalSeconds % 60;
+        if (h > 0) {
+          return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+        }
+        return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+      }
+
+      /**
+       * Update the time display
+       */
+      function updateTimeDisplay() {
+        const current = formatTime(video.currentTime);
+        const duration = formatTime(video.duration);
+        timeDisplay.textContent = current + ' / ' + duration;
+      }
+
+      /**
+       * Update the loop range display
+       */
+      function updateLoopRange() {
+        if (loopEnabled && loopEnd < 999998) {
+          loopRange.textContent = '(' + formatTime(loopStart) + ' ~ ' + formatTime(loopEnd) + ')';
+        } else {
+          loopRange.textContent = '';
+        }
+      }
+
+      /**
+       * Handle timeupdate event - check for loop boundary
+       */
+      video.addEventListener('timeupdate', function() {
+        updateTimeDisplay();
+
+        if (loopEnabled && !video.paused && !video.seeking) {
+          if (video.currentTime >= loopEnd - 0.05) {
+            video.currentTime = loopStart;
+            video.play().catch(function(e) {
+              console.log('Loop replay prevented:', e);
+            });
+          }
+        }
+      });
+
+      /**
+       * Handle loadedmetadata event - report duration to Python
+       */
+      video.addEventListener('loadedmetadata', function() {
+        updateTimeDisplay();
+        // Report duration back to Python
+        Streamlit.setComponentValue({
+          action: 'metadata',
+          duration: video.duration
+        });
+      });
+
+      /**
+       * Handle ended event - loop back if enabled
+       */
+      video.addEventListener('ended', function() {
+        if (loopEnabled) {
+          video.currentTime = loopStart;
+          video.play().catch(function(e) {
+            console.log('Loop replay prevented:', e);
+          });
+        }
+      });
+
+      /**
+       * Handle play event
+       */
+      video.addEventListener('play', function() {
+        updateTimeDisplay();
+      });
+
+      /**
+       * Handle pause event
+       */
+      video.addEventListener('pause', function() {
+        updateTimeDisplay();
+      });
+
+      /**
+       * Handle seeked event
+       */
+      video.addEventListener('seeked', function() {
+        updateTimeDisplay();
+      });
+
+      /**
+       * Cut button click handler - report current time to Python
+       */
+      cutBtn.addEventListener('click', function() {
+        Streamlit.setComponentValue({
+          action: 'cut',
+          time: video.currentTime
+        });
+      });
+
+      /**
+       * Handle Streamlit render events
+       */
+      function onRender(event) {
+        if (!event.detail) return;
+
+        const data = event.detail;
+
+        // Show/hide cut button
+        if (data.show_cut_button !== undefined) {
+          showCutButton = data.show_cut_button;
+          cutBtn.style.display = showCutButton ? 'inline-block' : 'none';
+        }
+
+        // Set video source if changed
+        if (data.video_url && data.video_url !== currentVideoUrl) {
+          currentVideoUrl = data.video_url;
+          video.src = data.video_url;
+          video.load();
+        }
+
+        // Update loop settings
+        loopStart = (data.loop_start !== undefined) ? data.loop_start : 0;
+        loopEnd = (data.loop_end !== undefined) ? data.loop_end : 999999;
+        loopEnabled = data.loop_enabled || false;
+
+        // Show/hide loop indicator
+        loopIndicator.style.display = loopEnabled ? 'inline-block' : 'none';
+        updateLoopRange();
+
+        // Seek if nonce changed
+        if (data.seek_nonce !== undefined && data.seek_nonce !== lastSeekNonce) {
+          lastSeekNonce = data.seek_nonce;
+          if (data.seek_to !== undefined) {
+            // Use a small timeout to ensure the video is ready
+            const seekTime = data.seek_to;
+            const doSeek = function() {
+              try {
+                video.currentTime = seekTime;
+              } catch (e) {
+                console.log('Seek error:', e);
+              }
+              if (data.auto_play) {
+                video.play().catch(function(e) {
+                  console.log('Autoplay prevented:', e);
+                });
+              }
+            };
+
+            if (video.readyState >= 1) {
+              doSeek();
+            } else {
+              video.addEventListener('loadedmetadata', doSeek, { once: true });
+            }
+          }
+        }
+
+        // Update frame height
+        Streamlit.setFrameHeight(document.body.scrollHeight);
+      }
+
+      // Register event listeners
+      Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, onRender);
+
+      // Signal that the component is ready
+      Streamlit.setComponentReady();
+      Streamlit.setFrameHeight(document.body.scrollHeight);
+    })();
+  </script>
+</body>
+</html>
